@@ -1057,14 +1057,39 @@
 <!-- TOAST -->
 <div id="toast">✓ Media uploaded successfully!</div>
 
+<!-- Firebase SDK -->
+<script type="module">
+  // Import Firebase SDKs
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
+  import { getStorage, ref, uploadBytesResumable, getDownloadURL, deleteObject, listAll } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-storage.js";
+  import { getFirestore, collection, addDoc, getDocs, deleteDoc, doc, updateDoc, increment, query, orderBy, onSnapshot } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
+
+  // Firebase configuration
+  const firebaseConfig = {
+    apiKey: "AIzaSyA5q2B8HmN1Y9gXhMhzaWHTkUuRPNgYg",
+    authDomain: "kgm18-5b5a1.firebaseapp.com",
+    projectId: "kgm18-5b5a1",
+    storageBucket: "kgm18-5b5a1.appspot.com",
+    messagingSenderId: "27604434786",
+    appId: "1:27604434786:web:kgm18"
+  };
+
+  // Initialize Firebase
+  const app = initializeApp(firebaseConfig);
+  const storage = getStorage(app);
+  const db = getFirestore(app);
+
+  // Make available globally
+  window.firebase = { storage, db, ref, uploadBytesResumable, getDownloadURL, deleteObject, listAll, collection, addDoc, getDocs, deleteDoc, doc, updateDoc, increment, query, orderBy, onSnapshot };
+
+  console.log("Firebase initialized successfully!");
+</script>
+
 <script>
-  // ===== INDEXED DB PERSISTENT STORAGE =====
-  const DB_NAME = 'KoratlagudemVillage';
-  const DB_VERSION = 1;
-  const STORE = 'media';
-  let db = null;
+  // ===== FIREBASE STORAGE PERSISTENT STORAGE =====
   let mediaItems = [];
   let currentTab = 'all';
+  let unsubscribe = null;
 
   const fileInput    = document.getElementById('fileInput');
   const galleryGrid  = document.getElementById('galleryGrid');
@@ -1072,61 +1097,38 @@
   const uploadProgress = document.getElementById('uploadProgress');
   const progressFill = document.getElementById('progressFill');
 
-  // ----- Open / initialise DB -----
-  function openDB() {
-    return new Promise((resolve, reject) => {
-      const req = indexedDB.open(DB_NAME, DB_VERSION);
-      req.onupgradeneeded = e => {
-        const d = e.target.result;
-        if (!d.objectStoreNames.contains(STORE)) {
-          d.createObjectStore(STORE, { keyPath: 'id' });
-        }
-      };
-      req.onsuccess = e => resolve(e.target.result);
-      req.onerror   = e => reject(e.target.error);
-    });
-  }
+  // Wait for Firebase to be ready
+  window.addEventListener('load', () => {
+    // Small delay to ensure Firebase is initialized
+    setTimeout(() => {
+      if (window.firebase) {
+        initFirebaseGallery();
+      } else {
+        console.error("Firebase not loaded");
+        showToast("⚠️ Firebase connection error. Please refresh.");
+      }
+    }, 500);
+  });
 
-  function dbPut(item) {
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE, 'readwrite');
-      tx.objectStore(STORE).put(item);
-      tx.oncomplete = resolve;
-      tx.onerror = e => reject(e.target.error);
-    });
-  }
-
-  function dbDelete(id) {
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE, 'readwrite');
-      tx.objectStore(STORE).delete(id);
-      tx.oncomplete = resolve;
-      tx.onerror = e => reject(e.target.error);
-    });
-  }
-
-  function dbGetAll() {
-    return new Promise((resolve, reject) => {
-      const tx  = db.transaction(STORE, 'readonly');
-      const req = tx.objectStore(STORE).getAll();
-      req.onsuccess = e => resolve(e.target.result);
-      req.onerror   = e => reject(e.target.error);
-    });
-  }
-
-  // ----- Boot -----
-  async function init() {
-    try {
-      db = await openDB();
-      mediaItems = await dbGetAll();
-      // Sort by id (insertion order)
-      mediaItems.sort((a, b) => a.id - b.id);
+  async function initFirebaseGallery() {
+    const { db, collection, query, orderBy, onSnapshot, doc, updateDoc, increment, deleteDoc } = window.firebase;
+    
+    // Listen to Firestore changes in real-time
+    const q = query(collection(db, "villageMedia"), orderBy("timestamp", "desc"));
+    
+    unsubscribe = onSnapshot(q, (querySnapshot) => {
+      mediaItems = [];
+      querySnapshot.forEach((doc) => {
+        mediaItems.push({
+          id: doc.id,
+          ...doc.data()
+        });
+      });
       renderGallery();
-    } catch (err) {
-      console.error('DB init error:', err);
-      showToast('⚠️ Storage unavailable — photos won\'t persist after refresh.');
-      renderGallery();
-    }
+    }, (error) => {
+      console.error("Firestore error:", error);
+      showToast("⚠️ Unable to load gallery. Please check Firebase configuration.");
+    });
   }
 
   // ----- File input & drag-drop -----
@@ -1147,41 +1149,68 @@
     fileInput.value = '';
   }
 
-  function processFiles(files) {
+  async function processFiles(files) {
+    const { storage, ref, uploadBytesResumable, getDownloadURL, db, collection, addDoc } = window.firebase;
+    
     uploadProgress.style.display = 'block';
-    let loaded = 0;
+    let completed = 0;
     const total = files.length;
 
-    files.forEach((file, i) => {
-      const reader = new FileReader();
-      reader.onload = async (ev) => {
-        const type = file.type.startsWith('video/') ? 'video' : 'photo';
-        const item = {
-          src: ev.target.result,
-          type,
-          name: file.name,
-          likes: 0,
-          liked: false,
-          id: Date.now() + i,
-          uploadedAt: new Date().toISOString()
-        };
-        mediaItems.push(item);
-        if (db) {
-          try { await dbPut(item); } catch(e) { console.warn('Save failed', e); }
-        }
-        loaded++;
-        progressFill.style.width = ((loaded / total) * 100) + '%';
-        if (loaded === total) {
-          setTimeout(() => {
-            uploadProgress.style.display = 'none';
-            progressFill.style.width = '0%';
-            renderGallery();
-            showToast(`✅ ${total} item${total > 1 ? 's' : ''} saved permanently!`);
-          }, 500);
-        }
-      };
-      reader.readAsDataURL(file);
-    });
+    for (const file of files) {
+      try {
+        // Create unique filename
+        const timestamp = Date.now();
+        const fileName = `${timestamp}_${file.name.replace(/[^a-zA-Z0-9.-]/g, '_')}`;
+        const storageRef = ref(storage, `village-media/${fileName}`);
+        
+        // Upload file
+        const uploadTask = uploadBytesResumable(storageRef, file);
+        
+        // Update progress for this file
+        uploadTask.on('state_changed', 
+          (snapshot) => {
+            const progress = (snapshot.bytesTransferred / snapshot.totalBytes) * 100;
+            // Show overall progress
+            const overallProgress = ((completed + (progress / 100)) / total) * 100;
+            progressFill.style.width = overallProgress + '%';
+          },
+          (error) => {
+            console.error("Upload error:", error);
+            showToast(`❌ Failed to upload ${file.name}`);
+          },
+          async () => {
+            // Get download URL
+            const downloadURL = await getDownloadURL(uploadTask.snapshot.ref);
+            
+            // Save metadata to Firestore
+            await addDoc(collection(db, "villageMedia"), {
+              url: downloadURL,
+              storagePath: `village-media/${fileName}`,
+              name: file.name,
+              type: file.type.startsWith('video/') ? 'video' : 'photo',
+              likes: 0,
+              timestamp: new Date().toISOString(),
+              uploadedAt: new Date().toISOString()
+            });
+            
+            completed++;
+            progressFill.style.width = ((completed / total) * 100) + '%';
+            
+            if (completed === total) {
+              setTimeout(() => {
+                uploadProgress.style.display = 'none';
+                progressFill.style.width = '0%';
+                showToast(`✅ ${total} item${total > 1 ? 's' : ''} uploaded to Firebase!`);
+              }, 500);
+            }
+          }
+        );
+      } catch (error) {
+        console.error("Upload failed:", error);
+        showToast(`❌ Failed to upload ${file.name}`);
+        completed++;
+      }
+    }
   }
 
   // ----- Render gallery -----
@@ -1197,7 +1226,7 @@
         <div style="grid-column:1/-1;text-align:center;padding:80px 20px;color:var(--muted);">
           <div style="font-size:56px;margin-bottom:16px;">📷</div>
           <p style="font-size:15px;letter-spacing:2px;text-transform:uppercase;">No uploads yet — share your first village moment!</p>
-          <p style="font-size:13px;margin-top:8px;opacity:0.6;">Photos & videos are saved in your browser and survive page refresh</p>
+          <p style="font-size:13px;margin-top:8px;opacity:0.6;">Photos & videos are saved in Firebase and visible to everyone</p>
         </div>`;
       return;
     }
@@ -1221,23 +1250,23 @@
 
       if (item.type === 'video') {
         el.innerHTML = `
-          <video src="${item.src}" muted loop playsinline></video>
+          <video src="${item.url}" muted loop playsinline></video>
           <div class="play-icon">▶</div>
           <div class="item-date">${dateStr}</div>
-          <button class="del-btn" onclick="deleteItem(event,${item.id})" title="Delete">✕</button>
-          <button class="like-btn-sm ${item.liked ? 'liked' : ''}" onclick="toggleLike(event,${item.id})">
-            ❤️ ${item.likes}
+          <button class="del-btn" onclick="deleteItem(event,'${item.id}','${item.storagePath}')" title="Delete">✕</button>
+          <button class="like-btn-sm" onclick="toggleLike(event,'${item.id}', ${item.likes || 0})">
+            ❤️ ${item.likes || 0}
           </button>`;
         const vid = el.querySelector('video');
         vid.addEventListener('mouseenter', () => vid.play());
         vid.addEventListener('mouseleave', () => { vid.pause(); vid.currentTime = 0; });
       } else {
         el.innerHTML = `
-          <img src="${item.src}" alt="${item.name}" loading="lazy">
+          <img src="${item.url}" alt="${item.name}" loading="lazy">
           <div class="item-date">${dateStr}</div>
-          <button class="del-btn" onclick="deleteItem(event,${item.id})" title="Delete">✕</button>
-          <button class="like-btn-sm ${item.liked ? 'liked' : ''}" onclick="toggleLike(event,${item.id})">
-            ❤️ ${item.likes}
+          <button class="del-btn" onclick="deleteItem(event,'${item.id}','${item.storagePath}')" title="Delete">✕</button>
+          <button class="like-btn-sm" onclick="toggleLike(event,'${item.id}', ${item.likes || 0})">
+            ❤️ ${item.likes || 0}
           </button>`;
       }
 
@@ -1249,32 +1278,42 @@
     });
   }
 
-  // ----- Delete -----
-  async function deleteItem(e, id) {
+  // ----- Delete from Firebase -----
+  async function deleteItem(e, id, storagePath) {
     e.stopPropagation();
-    if (!confirm('Remove this from the village gallery?')) return;
-    mediaItems = mediaItems.filter(m => m.id !== id);
-    if (db) {
-      try { await dbDelete(id); } catch(er) { console.warn(er); }
+    if (!confirm('Remove this from the village gallery? This cannot be undone.')) return;
+    
+    const { storage, ref, deleteObject, db, deleteDoc, doc } = window.firebase;
+    
+    try {
+      // Delete from Storage
+      if (storagePath) {
+        const storageRef = ref(storage, storagePath);
+        await deleteObject(storageRef);
+      }
+      
+      // Delete from Firestore
+      await deleteDoc(doc(db, "villageMedia", id));
+      
+      showToast('🗑️ Removed from gallery');
+    } catch (error) {
+      console.error("Delete failed:", error);
+      showToast('❌ Failed to delete');
     }
-    renderGallery();
-    showToast('🗑️ Removed from gallery');
   }
 
-  // ----- Like (persisted) -----
-  async function toggleLike(e, id) {
+  // ----- Like (Firebase persisted) -----
+  async function toggleLike(e, id, currentLikes) {
     e.stopPropagation();
-    const item = mediaItems.find(m => m.id === id);
-    if (!item) return;
-    item.liked = !item.liked;
-    item.likes += item.liked ? 1 : -1;
-    if (db) {
-      try { await dbPut(item); } catch(er) { console.warn(er); }
-    }
-    const btn = document.querySelector(`[data-id="${id}"] .like-btn-sm`);
-    if (btn) {
-      btn.className = `like-btn-sm ${item.liked ? 'liked' : ''}`;
-      btn.innerHTML = `❤️ ${item.likes}`;
+    const { db, doc, updateDoc, increment } = window.firebase;
+    
+    try {
+      const itemRef = doc(db, "villageMedia", id);
+      await updateDoc(itemRef, {
+        likes: increment(1)
+      });
+    } catch (error) {
+      console.error("Like failed:", error);
     }
   }
 
@@ -1291,10 +1330,10 @@
     const lb      = document.getElementById('lightbox');
     const content = document.getElementById('lightbox-content');
     if (item.type === 'video') {
-      content.innerHTML = `<video src="${item.src}" controls autoplay
+      content.innerHTML = `<video src="${item.url}" controls autoplay
         style="max-width:90vw;max-height:80vh;border-radius:4px;border:1px solid rgba(212,160,23,0.3)"></video>`;
     } else {
-      content.innerHTML = `<img src="${item.src}" alt="${item.name}">`;
+      content.innerHTML = `<img src="${item.url}" alt="${item.name}">`;
     }
     lb.classList.add('open');
     document.body.style.overflow = 'hidden';
@@ -1302,7 +1341,7 @@
 
   function closeLightbox(e) {
     const lb = document.getElementById('lightbox');
-    if (!e || e.target === lb || e.target.id === 'lightbox-close') {
+    if (!e || e.target === lb || e.id === 'lightbox-close') {
       lb.classList.remove('open');
       document.getElementById('lightbox-content').innerHTML = '';
       document.body.style.overflow = '';
@@ -1319,11 +1358,8 @@
 
   // ===== KEYBOARD =====
   document.addEventListener('keydown', e => {
-    if (e.key === 'Escape') closeLightbox({ target: document.getElementById('lightbox') });
+    if (e.key === 'Escape') closeLightbox({ id: 'lightbox-close' });
   });
-
-  // ===== START =====
-  init();
 </script>
 </body>
 </html>
